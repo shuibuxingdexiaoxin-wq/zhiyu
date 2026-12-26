@@ -1,4 +1,5 @@
 import http from 'node:http'
+import { blocked, trialModels } from './trials.mjs'
 import { timingSafeEqual } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 const split = (s) =>
@@ -32,20 +33,27 @@ export function createRelay(env = process.env, upstream = fetch) {
     通义千问: ['QWEN', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen3-vl-plus,qwen-plus'],
     兼容接口: ['CUSTOM', '', ''],
   }
-  const models = Object.entries(defs).flatMap(([provider, [key, base, models]]) => {
-    const secret = env[key + '_KEY']
-    if (!secret || !(env[key + '_BASE'] || base)) return []
-    const u = new URL(env[key + '_BASE'] || base)
-    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local(u)))
-      throw Error('模型服务需使用 HTTPS 或本机回环地址')
-    return split(env[key + '_MODELS'] || models).map((model) => ({
-      provider,
-      model,
-      secret,
-      url: u.href.replace(/\/$/, '') + '/chat/completions',
-      vision: split(env.VISION_MODELS ?? 'qwen3-vl-plus').includes(model),
-    }))
-  })
+  const mode = env.ZHIYU_MODE ?? 'trial'
+  if (!['trial', 'standard'].includes(mode)) throw Error('未知的 ZHIYU_MODE')
+  if (mode === 'standard' && (env.QWEN_TRIAL_CONFIRMED || env.QWEN_TRIAL_MODELS || env.QWEN_TRIAL_UNTIL))
+    throw Error('普通模式不接受试用配置，请检查 ZHIYU_MODE')
+  const models =
+    mode === 'trial'
+      ? trialModels(env)
+      : Object.entries(defs).flatMap(([provider, [key, base, models]]) => {
+          const secret = env[key + '_KEY']
+          if (!secret || !(env[key + '_BASE'] || base)) return []
+          const u = new URL(env[key + '_BASE'] || base)
+          if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local(u)))
+            throw Error('模型服务需使用 HTTPS 或本机回环地址')
+          return split(env[key + '_MODELS'] || models).map((model) => ({
+            provider,
+            model,
+            secret,
+            url: u.href.replace(/\/$/, '') + '/chat/completions',
+            vision: split(env.VISION_MODELS ?? 'qwen3-vl-plus').includes(model),
+          }))
+        })
   const calls = []
   const token = Buffer.from('Bearer ' + key)
   return http.createServer(async (req, res) => {
@@ -72,7 +80,10 @@ export function createRelay(env = process.env, upstream = fetch) {
     if (req.method === 'GET' && req.url === '/models')
       return reply(
         200,
-        models.map(({ provider, model, vision }) => ({ provider, model, vision })),
+        models.map((def) => {
+          const { provider, model, vision, until } = def
+          return { provider, model, vision, until, blocked: blocked(def) || undefined }
+        }),
       )
     if (
       req.method !== 'POST' ||
@@ -99,6 +110,9 @@ export function createRelay(env = process.env, upstream = fetch) {
       }
       const def = models.find((m) => m.provider === data?.provider && m.model === data?.model)
       if (!def) return reply(422, { error: '服务端未启用此模型，请检查名称或密钥' })
+      const stop = () =>
+        reply(403, { code: 'MODEL_STOPPED', error: blocked(def) + '，该模型已停用。请核对百炼额度和权限。' })
+      if (blocked(def)) return stop()
       if (
         !Array.isArray(data.messages) ||
         !data.messages.length ||
@@ -156,6 +170,12 @@ export function createRelay(env = process.env, upstream = fetch) {
         }),
         signal: abort.signal,
       })
+      if (def.until && r.status === 403) {
+        def.reason = '百炼拒绝了访问'
+        const body = await r.text().catch(() => '')
+        if (body.includes('AllocationQuota.FreeTierOnly')) def.reason = '免费额度已用完或已过期'
+        return stop()
+      }
       if (!r.ok || !r.body) {
         await r.body?.cancel()
         return reply(r.status === 429 ? 429 : 502, {

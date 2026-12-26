@@ -49,7 +49,6 @@ import {
   stamp,
   usePref,
   setPref,
-  providers,
   useItems,
   match,
   printItem,
@@ -58,6 +57,7 @@ import {
   type Thread,
   type Item,
 } from './data'
+import { ModelList, selectModel, providerLabel } from './models'
 import { stream, build, contextFor, parseRows } from './ai'
 import { accept, ingest, photo } from './files'
 import { MD, Modal, Field, Icon, enqueue } from './ui'
@@ -300,7 +300,7 @@ export function Chat() {
     if (q.length > p.context - 1100) return toast('问题超出上下文预算，请缩短问题或提高字数上限')
     if (idx === undefined && !s.request && localAction(q, items, msgs)) return
     if (!s.online) return toast('当前离线，草稿仍在。联网后可继续发送。')
-    if (!p.relay || !s.token) {
+    if (!p.relay || !s.token || s.sessionRelay !== p.relay) {
       patch({ modal: 'models' })
       return
     }
@@ -319,15 +319,20 @@ export function Chat() {
     }
     if (!req && /(出|生成|组|打印|整理).*(练习卷|A4|试卷|默写纸|学习包)/i.test(q)) req = '组卷'
     if (!req && /(分析|批改).*(试卷|作业)/.test(q)) req = '错题'
-    const provider =
-      pics.length && !p.vision[p.provider]
+    const trial = s.catalog.some((m) => m.until)
+    const provider = trial
+      ? p.provider
+      : pics.length && !p.vision[p.provider]
         ? p.imageModel
         : (req || study) && p.studyModel && !pics.length
           ? p.studyModel
           : p.provider
-    if (pics.length && !p.vision[provider]) {
-      toast('当前模型不支持图像，请设置视觉模型')
-      patch({ modal: 'models' })
+    const active = s.catalog.find((m) => m.provider === provider && m.model === p.models[provider])
+    if (!active || active.blocked || (pics.length && !active.vision)) {
+      toast(
+        !active || active.blocked ? '该模型不可用，请手动选择其他模型' : '当前模型不支持图像，请选择图文模型',
+      )
+      patch({ modal: 'picker' })
       return
     }
     const c = await contextFor(q, p, ids, temp, web)
@@ -361,14 +366,16 @@ export function Chat() {
         '通过 ' +
           p.relay +
           ' 发给 ' +
-          provider +
+          providerLabel(active) +
           ' / ' +
           p.models[provider] +
           '？\n包含本次问题、必要的近期对话和助手设置' +
           (temp ? '' : '、昵称与年级') +
           '。' +
           (summary ? '\n另含 ' + summary : '') +
-          '\n请先遮住个人信息。在线服务可能计费。' +
+          (trial
+            ? '\n请遮住个人信息。请确认百炼免费额度仍有效且已开启用完即停。'
+            : '\n请先遮住个人信息。在线服务可能计费。') +
           (auto ? '\n已开启自动整理，将追加一次同模型文字调用，整理本轮的学习信息。' : '') +
           (idx !== undefined ? '\n这会替换此问题及之后的回复。' : ''),
       )
@@ -705,7 +712,7 @@ export function Chat() {
         <button className="model" onClick={() => patch({ modal: 'picker' })}>
           <img src={base + 'logo.svg'} alt="" />
           {p.bot}
-          <span>{p.provider}</span>
+          <span>{s.token && s.sessionRelay === p.relay ? p.models[p.provider] : p.provider}</span>
           <ChevronDown />
         </button>
         <div className="grow" />
@@ -860,7 +867,7 @@ export function Chat() {
       <footer>
         <LockKeyhole /> {temp ? '临时对话 · 仅明确保存的内容会留下' : '数据保存在本机'}
         <span>·</span>
-        {!s.token || !p.relay ? (
+        {!s.token || !p.relay || s.sessionRelay !== p.relay ? (
           <button onClick={() => patch({ modal: 'models' })}>配置 AI 连接</button>
         ) : (
           'AI 回答请核实'
@@ -868,19 +875,18 @@ export function Chat() {
       </footer>
       {s.modal === 'picker' && (
         <Modal title="选择对话模型">
-          {providers.map((v) => (
-            <button
-              key={v}
-              className="line"
-              onClick={() => {
-                setPref({ provider: v })
+          <ModelList
+            p={p}
+            list={s.sessionRelay === p.relay ? s.catalog : []}
+            choose={async (info) => {
+              try {
+                await setPref(selectModel(p, info))
                 patch({ modal: '' })
-              }}
-            >
-              {v} <small>{p.models[v]}</small>
-              {v === p.provider && <Check />}
-            </button>
-          ))}
+              } catch (e) {
+                fail(e)
+              }
+            }}
+          />
           <button onClick={() => patch({ modal: 'models' })}>
             <Settings2 />
             模型连接与能力

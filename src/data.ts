@@ -103,6 +103,13 @@ export interface Thread {
 }
 export const providers = ['DeepSeek', '通义千问', '兼容接口'] as const
 export type Provider = (typeof providers)[number]
+export type ModelInfo = {
+  provider: Provider
+  model: string
+  vision: boolean
+  until?: string
+  blocked?: string
+}
 export const initial = {
   name: '',
   avatar: '',
@@ -353,6 +360,8 @@ type UI = {
   error: string
   online: boolean
   token: string
+  sessionRelay: string
+  catalog: ModelInfo[]
   modal: string
   edit?: Item
   ref?: Ref
@@ -375,6 +384,8 @@ export const ui = create<UI>(() => ({
   error: '',
   online: navigator.onLine,
   token: '',
+  sessionRelay: '',
+  catalog: [],
   modal: '',
   thread: makeThread(),
   temp: false,

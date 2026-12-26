@@ -11,7 +11,13 @@ test('来源、鉴权、白名单、正文、限流及响应脱敏', async (t) =
     origin = 'http://localhost:5173'
   let hits = 0
   const app = createRelay(
-    { ZHIYU_TOKEN: token, DEEPSEEK_KEY: apiKey, ALLOWED_ORIGINS: origin, REQUESTS_PER_MINUTE: '1' },
+    {
+      ZHIYU_MODE: 'standard',
+      ZHIYU_TOKEN: token,
+      DEEPSEEK_KEY: apiKey,
+      ALLOWED_ORIGINS: origin,
+      REQUESTS_PER_MINUTE: '1',
+    },
     async (url, opt) => {
       hits++
       assert.equal(url, 'https://api.deepseek.com/chat/completions')

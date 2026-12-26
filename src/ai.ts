@@ -10,6 +10,8 @@ import {
   type Msg,
   type Pref,
   type Provider,
+  providers,
+  type ModelInfo,
   type Item,
 } from './data'
 export const tutor =
@@ -61,8 +63,21 @@ export async function probe(p: Pref, token: string) {
     signal: AbortSignal.timeout(12000),
   })
   if (!r.ok) throw Error('连接失败，请核对转发口令与来源设置（' + r.status + '）')
-  const list = (await r.json()) as { provider: Provider; model: string; vision: boolean }[]
-  if (!Array.isArray(list)) throw Error('无效的转发服务响应')
+  const list = (await r.json()) as ModelInfo[]
+  if (
+    !Array.isArray(list) ||
+    !list.every(
+      (m) =>
+        m &&
+        providers.includes(m.provider) &&
+        typeof m.model === 'string' &&
+        m.model.trim() &&
+        typeof m.vision === 'boolean' &&
+        (!m.until || typeof m.until === 'string') &&
+        (!m.blocked || typeof m.blocked === 'string'),
+    )
+  )
+    throw Error('无效的转发服务响应')
   return list
 }
 export async function contextFor(q: string, p: Pref, ids: string[], temp: boolean, withSearch: boolean) {
@@ -160,11 +175,13 @@ export async function stream(
   control: AbortController,
   emit: (text: string) => void,
 ) {
-  const { token } = ui.getState()
+  const { token, sessionRelay, catalog } = ui.getState()
   if (!navigator.onLine) throw Error('已离线，联网后可继续提问')
   if (!token || !p.relay) throw Error('尚未配置转发服务')
   const model = p.models[provider]
-  if (!model) throw Error('请填写模型名称')
+  if (p.relay !== sessionRelay) throw Error('转发地址已改变，请重新连接')
+  const active = catalog.find((m) => m.model === model && m.provider === provider)
+  if (!active || active.blocked) throw Error('模型未启用，请手动选择可用模型')
   if (
     p.limit &&
     (await db.usage
@@ -199,12 +216,24 @@ export async function stream(
       r = await call()
     } catch (e) {
       if (control.signal.aborted) throw e
+      if (active.until) throw Error('网络连接异常，试用模式没有重试')
       if (!confirm('连接异常。上游可能已收到请求，重试可能重复计费。要重试一次吗？'))
         throw Error('网络连接异常，草稿已保留')
       r = await call()
     }
     if (!r.ok) {
       const msg = await r.json().catch(() => ({}))
+      if (ui.getState().token === token && ui.getState().sessionRelay === sessionRelay) {
+        if (msg.code === 'MODEL_STOPPED')
+          ui.setState((state) => ({
+            catalog: state.catalog.map((m) =>
+              m.model === model && m.provider === provider
+                ? { ...m, blocked: '已停用，请核对额度与权限' }
+                : m,
+            ),
+          }))
+        if (r.status === 401) ui.setState({ token: '', sessionRelay: '', catalog: [] })
+      }
       throw Error(msg.error || '请求失败 ' + r.status)
     }
     if (!r.body) throw Error('未收到数据')
@@ -253,7 +282,7 @@ export async function stream(
       input: it,
       output: ot,
       estimate: !usage,
-      cost: a || b ? (it * a + ot * b) / 1e6 : null,
+      cost: !active.until && (a || b) ? (it * a + ot * b) / 1e6 : null,
     })
   }
 }

@@ -1,5 +1,6 @@
 import { chromium, webkit } from 'playwright'
 import { preview } from 'vite'
+import { trialChoices } from '../server/trials.mjs'
 import { createRelay } from '../server/relay.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
@@ -17,6 +18,7 @@ const key = randomUUID()
 let last
 const relay = createRelay(
   {
+    ZHIYU_MODE: 'standard',
     ZHIYU_TOKEN: key,
     DEEPSEEK_KEY: randomUUID(),
     QWEN_KEY: randomUUID(),
@@ -40,6 +42,79 @@ const relay = createRelay(
 )
 await new Promise((r) => relay.listen(0, '127.0.0.1', r))
 const relayURL = 'http://127.0.0.1:' + relay.address().port
+async function checkTrials(b) {
+  const hits = []
+  const app = createRelay(
+    {
+      ZHIYU_TOKEN: key,
+      ALLOWED_ORIGINS: origin,
+      QWEN_KEY: randomUUID(),
+      QWEN_TRIAL_MODELS: trialChoices.join(','),
+      QWEN_TRIAL_UNTIL: '2099-05-09',
+      QWEN_TRIAL_CONFIRMED: 'yes',
+    },
+    async (url, options) => {
+      const { model } = JSON.parse(options.body)
+      hits.push(model)
+      if (model === trialChoices[3]) return new Response('AllocationQuota.FreeTierOnly', { status: 403 })
+      return new Response(
+        'data: {"choices":[{"delta":{"content":"图文测试"}}]}\n\ndata: [DONE]\n\n',
+      )
+    },
+  )
+  await new Promise((r) => app.listen(0, '127.0.0.1', r))
+  try {
+    capture(
+      await b.newPage({
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+        colorScheme: 'dark',
+      }),
+    )
+    await p.goto(site)
+    await btn('配置 AI 连接')
+    await field('转发服务地址').fill('http://127.0.0.1:' + app.address().port)
+    await field('转发口令（仅本次会话）').fill(key)
+    await btn('测试连接')
+    await see('百炼试用 · 5 个可选')
+    await btn('保存设置')
+    await p.locator('.model').getByText('qwen3-vl-plus').waitFor()
+    await p.locator('.model').click()
+    await shot('chooser')
+    assert.equal(await p.locator('.catalog-results button').count(), 5)
+    assert(await p.locator('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth + 2))
+    await field('搜索模型').fill('deepseek')
+    assert.equal(await p.locator('.catalog-results button').count(), 1)
+    await p.locator('.catalog-results button').click()
+    await p.locator('.model').getByText(trialChoices[3]).waitFor()
+    assert.deepEqual(hits, [])
+    await p.locator('#prompt').fill('试用额度耗尽')
+    await btn('发送')
+    await p
+      .getByText(/免费额度已用完/)
+      .first()
+      .waitFor()
+    await p.locator('#prompt').fill('没有切换')
+    await btn('发送')
+    await see('百炼试用 · 4 个可选')
+    assert(await p.locator('.catalog-results button').filter({ hasText: trialChoices[3] }).isDisabled())
+    assert.deepEqual(hits, [trialChoices[3]])
+    await p.locator('.catalog-results button').filter({ hasText: 'qwen4-max' }).click()
+    await p.locator('.model').getByText('qwen4-max').waitFor()
+    await btn('发送')
+    await see('图文测试')
+    assert.deepEqual(hits, [trialChoices[3], 'qwen4-max'])
+    await p.reload()
+    await btn('配置 AI 连接')
+    assert.equal(await field('转发口令（仅本次会话）').inputValue(), '')
+    assert.equal(await p.locator('.catalog-results button').count(), 0)
+    pass('trial catalog, mobile search, no paid retry or fallback, manual switch, session reset')
+    await p.close()
+  } finally {
+    app.close()
+  }
+}
 const errors = []
 const launches = []
 let p
@@ -134,6 +209,8 @@ try {
         .getByRole('button', { name: /通义千问/ })
         .first()
         .click()
+      await p.locator('dialog').waitFor({state:'hidden'})
+      await p.locator('.model').getByText('qwen3-vl-plus').waitFor()
       await p.locator('#prompt').fill('继续')
       await btn('发送')
       await p.locator('.assistant').nth(1).waitFor()
@@ -339,6 +416,7 @@ try {
       assert(!data.includes(key))
       assert(JSON.parse(data).files.length >= 4)
       pass('low quota simulation and JSON backup without relay secret')
+      await checkTrials(b)
     }
   }
   if (!process.env.PRINT_ONLY) {

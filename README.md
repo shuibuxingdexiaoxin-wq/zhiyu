@@ -11,7 +11,7 @@
 3. 在「打印」添加本机记录或输入正文。核对 A4 页数和答案后下载 PDF 或调用系统打印。
 4. 在「我的 → 本地数据与备份」保存一份备份。浏览器存储可能被回收，也不会自动跨设备同步。
 
-这是 0.1.0 公开测试版。在线问答需要个人专用转发服务与模型授权。公开网页没有默认可用的私人额度，未配置时显示设置入口。不要把私人 API 密钥发给别人或填入网页。
+这是 0.2.0 公开测试版。在线问答需要个人专用转发服务与模型授权。公开网页没有默认可用的私人额度，未配置时显示设置入口。不要把私人 API 密钥发给别人或填入网页。
 
 ## 本机运行
 
@@ -43,20 +43,43 @@ pnpm e2e
 <a id="ai"></a>
 ## AI 服务与模型接入
 
-转发进程只依赖 Node.js 内置模块。可单独部署 server/relay.mjs。GitHub Pages 只发布 dist。客户端通过转发口令访问两个接口，服务端从自己的环境变量读取供应商密钥。供应商密钥不会传给网页。
+### 在 Windows 本机使用百炼免费额度
+
+1. 在北京地域的[免费额度](https://bailian.console.aliyun.com/cn-beijing/costing-balance/free-quota)核对**每个模型**的剩余量和到期日。开启「免费额度用完即停」，等到状态显示已开启。设置会影响同一账号下其他应用对该模型的调用。只有百炼端开关可以阻止免费额度用尽后继续按量付费。详见[免费额度与停用规则](https://help.aliyun.com/zh/model-studio/new-free-quota)。
+2. 在[密钥管理](https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key)中创建或编辑专用密钥，权限设为「自定义」，开启「访问模型范围」，仅勾选仍有免费额度、尚未过期且已启用上述开关的模型。可从以下五个图文对话模型中任选。权限与额度是两项不同的设置。[百炼密钥指南](https://help.aliyun.com/zh/model-studio/get-api-key)
+3. 使用含 dist 的发行包，在解压后的 zhiyu 目录双击 **Start-Trial.cmd**。需要 Node.js 24 或更高版本。使用源码时先构建，再运行 `node scripts/trial.mjs`。启动工具完全在本机执行，不读取 .env。
+4. 输入模型编号，多个编号用空格分开。仅当五个都满足条件时才输入 ALL。填写所选模型中最早的免费到期日，复核列表后输入 YES。最后把百炼密钥粘贴到**本机终端的隐藏输入提示**并按回车。工具不把密钥写入配置文件，也不会自动发起推理。
+5. 保持终端打开，访问 http://127.0.0.1:4173/zhiyu/ 。点「配置 AI 连接」，地址为 http://127.0.0.1:8787 。只把终端生成的**临时转发口令**复制到网页。点「测试连接」查看名单，再选模型和保存。之后点击对话左上角的模型名切换。刷新后要重新填口令，用完后在终端按回车关闭服务。
+6. 首次真实发送会消耗额度。知屿无法读取账户实时余额、开关或密钥权限。它按你填写的最早到期日，在北京时间当天零点停用整组。百炼返回 HTTP 403 时，转发进程会立即停用被拒绝的模型，其他模型需要手动切换。重启会重置该停用记录，请先重新核对。试用模式忽略普通模式的备用服务和任务偏好，不自动重试。
+
+| 编号 | 可选模型 | 对话与图像能力依据 |
+| --- | --- | --- |
+| 1 | qwen3-vl-plus | [千问 VL](https://help.aliyun.com/zh/model-studio/qwen3-vl-plus) |
+| 2 | qwen3.8-27b | [千问 3.8](https://help.aliyun.com/zh/model-studio/qwen3-8-27b) |
+| 3 | qwen4-max | [千问 Max](https://help.aliyun.com/zh/model-studio/text-generation-model) |
+| 4 | deepseek-v4.1-flash | [百炼 DeepSeek](https://help.aliyun.com/zh/model-studio/deepseek-api)，只使用百炼密钥与北京接入点 |
+| 5 | qwen4-35b-a3b | [千问 4](https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b) |
+
+本机工具只接受本机网页访问。公开网页、手机和本机是不同的使用环境，不会同步学习资料。切换前先备份。
+
+### 独立部署转发服务
+
+转发进程只依赖 Node.js 内置模块。请完整部署 server 目录。GitHub Pages 只发布 dist。客户端通过转发口令访问两个接口，服务端从自己的环境变量读取供应商密钥。供应商密钥不会传给网页。
 
 1. 在项目根目录把 .env.example 复制成 .env。Windows PowerShell 可用 `Copy-Item .env.example .env`。自行设置至少 24 位随机 ZHIYU_TOKEN，可在本机用 `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"` 生成。妥善保存，只供自己使用。
-2. 只配置想使用的厂商。填写 DEEPSEEK_KEY 或 QWEN_KEY。密钥只写在受控服务器的环境变量或本机 .env。请勿使用 VITE_ 前缀。不要把 .env 放入 public、dist、网盘公开目录、截图或提交记录。
+2. 默认 `ZHIYU_MODE=trial`。只填写 QWEN_KEY，按上述条件核对后，在 QWEN_TRIAL_MODELS 填写选中的模型名（英文逗号分隔），QWEN_TRIAL_UNTIL 填最早到期日 YYYY-MM-DD，QWEN_TRIAL_CONFIRMED 填 yes。使用普通模式或升级原普通模式环境时，须显式设置 `ZHIYU_MODE=standard` 并清空三项 QWEN_TRIAL_ 配置，按需填写 DEEPSEEK_KEY、QWEN_KEY 或 CUSTOM_KEY。**普通模式可能产生费用。**密钥只写在受控服务器的环境变量或本机 .env。请勿使用 VITE_ 前缀。不要把 .env 放入 public、dist、网盘公开目录、截图或提交记录。
 3. 使用 `node --env-file=.env server/relay.mjs` 启动，默认监听 127.0.0.1:8787。打开本机网页，在「我的 → 模型连接」填写 http://127.0.0.1:8787 和 ZHIYU_TOKEN 的值。测试连接只检查身份和已配置模型列表，首条真实问答才验证厂商服务并可能计费。转发口令只存于当前网页内存，刷新后需重新填入。
 4. 使用手机或公开 Pages 时，将转发服务独立部署在自己控制的 HTTPS 域名上，通过反向代理转到上述回环地址，保留 Authorization 请求头，关闭响应缓冲和正文日志，超时建议大于 155 秒。将 ALLOWED_ORIGINS 精确设为 `https://shuibuxingdexiaoxin-wq.github.io` 或自己的独立前端来源，不含路径，多个来源用英文逗号隔开。重启服务。手机网页填写转发服务的 HTTPS 地址。手机的 127.0.0.1 指向手机自身。
-5. 服务端固定允许的模型和上游地址，路径自动追加 /chat/completions。若改模型名，请同步修改网页与服务端。按实际支持情况配置 VISION_MODELS，网页中也要开启相应能力。未启用视觉时可先做本机 OCR 并校对。
+5. 服务端固定允许的模型和上游地址，路径自动追加 /chat/completions。普通模式按实际支持情况配置 VISION_MODELS。改动后重启服务，在「模型连接」重新测试并保存即可刷新模型列表。未启用视觉时可先做本机 OCR 并校对。
 6. 只有勾选资料授权并确认发送范围后，才会把所选文字或相关片段发给模型。照片会以压缩图像发送。请先遮挡姓名、准考证、学校、住址等信息。关闭语音可避免使用浏览器的在线语音服务。对话会附带助手设定、上下文和已授权的相关记忆。
 7. 使用可信上游。默认每分钟最多 8 次、滚动 24 小时最多 80 次，每次最多 6 张图、约 12 MB 请求体，模型输出上限 4096 Token。次数存在进程内，重启后复位。公网部署还需在厂商控制台设置费用上限并在网关限流。不要把个人口令公开分发。不要在公开实例中开放任意模型或任意上游地址。
+
+以下设置仅用于普通模式。
 
 | 服务 | 服务端设置 | 配置依据 |
 | --- | --- | --- |
 | DeepSeek | DEEPSEEK_BASE 与 DEEPSEEK_MODELS，默认 deepseek-flash，当前按文本使用 | [官方首次调用说明](https://api-docs.deepseek.com/zh-cn/) |
-| 通义千问 | QWEN_BASE 与 QWEN_MODELS，默认 qwen3-vl-plus，可按账号地域改为业务空间专属域名 | [百炼视觉理解接入](https://help.aliyun.com/zh/model-studio/qwen-vl-compatible-with-openai) |
+| 通义千问 | QWEN_BASE 与 QWEN_MODELS，默认 qwen3-vl-plus 和 qwen-plus，可按账号地域改为业务空间专属域名 | [百炼视觉理解接入](https://help.aliyun.com/zh/model-studio/qwen-vl-compatible-with-openai) |
 | 兼容接口 | CUSTOM_BASE、CUSTOM_KEY、CUSTOM_MODELS，可切换到支持流式 Chat Completions 的服务 | [百炼的兼容协议示例](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope/) |
 
 后续如要使用 OpenAI GPT，在服务端设置 CUSTOM_BASE 为 `https://api.openai.com/v1`，CUSTOM_KEY 使用自行开通的 API 密钥，CUSTOM_MODELS 填写账号可用且兼容流式 Chat Completions 与 max_tokens 的模型名，在前端选「兼容接口」并填同名模型。按需在同一适配器切换 Kimi、豆包或本地兼容服务。此版只支持一组自定义服务。不兼容的工具、推理字段或 Responses 协议需要在 server/relay.mjs 增设转换。对话产品订阅和本应用的 API 配置各自独立。

@@ -29,74 +29,161 @@ import {
   useItems,
   base,
   type Provider,
+  type ModelInfo,
   type Pref,
   go,
 } from './data'
 import { Field, Title, Modal, Switch, Entry, Add } from './ui'
 import { shortcuts } from './chat'
 import { photo } from './files'
+import { ModelList, selectModel } from './models'
 import { probe } from './ai'
 import { inspect, backup } from './backup'
 export function Models({ p }: { p: Pref }) {
-  const t = ui((s) => s.token),
-    [v, V] = useState<Pref>(p),
-    [tok, T] = useState(t),
+  const { token, sessionRelay, catalog } = ui()
+  const linked = p.relay === sessionRelay && !!token
+  const [v, V] = useState<Pref>({
+      ...p,
+      relay:
+        p.relay || (['localhost', '127.0.0.1'].includes(location.hostname) ? 'http://127.0.0.1:8787' : ''),
+    }),
+    [tok, T] = useState(linked ? token : ''),
+    [list, L] = useState<ModelInfo[]>(linked ? catalog : []),
     [report, R] = useState(''),
     [check, C] = useState(false)
+  const alive = useRef(false)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
   const stats = useLiveQuery(() => db.usage.toArray(), [], [])
   const name = v.provider
-  const change = (x: Partial<Pref>) => {
-    V({ ...v, ...x })
+  const change = (x: Partial<Pref>) => V({ ...v, ...x })
+  const reset = (text: string) => {
+    T(text)
+    L([])
     R('')
   }
-  const choices = providers.filter((x) => v.vision[x])
+  const trial = list.some((m) => m.until)
+  const choices = providers.filter(
+    (x) =>
+      v.vision[x] &&
+      (!list.length ||
+        list.some((m) => !m.blocked && m.provider === x && m.model === v.models[x] && m.vision)),
+  )
+  async function connect(save: boolean) {
+    const pass = tok.trim()
+    if (/^sk-/i.test(pass)) return toast('请仅填写转发口令，不能发送厂商密钥')
+    if (v.relay !== sessionRelay && token && pass === token) return toast('更换地址请使用新口令')
+    C(true)
+    try {
+      const result = save && !pass ? [] : await probe(v, pass)
+      if (!alive.current) return
+      L(result)
+      let next = v
+      if (pass) {
+        const current = result.find((m) => m.provider === v.provider && m.model === v.models[v.provider])
+        const entry =
+          current ||
+          (!linked || sessionRelay !== v.relay || token !== pass ? result.find((m) => !m.blocked) : undefined)
+        if (entry && !entry.blocked) {
+          next = { ...v, ...selectModel(v, entry) }
+          V(next)
+        }
+        if (!entry || entry.blocked) {
+          R('转发服务已连接。当前模型不可用，请手动选择其他模型或检查额度与权限。')
+          return
+        }
+        R('转发服务已连接。可选 ' + result.filter((m) => !m.blocked).length + ' 个模型。尚未请求模型回答。')
+      }
+      if (!save) return
+      await setPref({
+        provider: next.provider,
+        models: next.models,
+        relay: next.relay,
+        imageModel: next.imageModel,
+        studyModel: next.studyModel,
+        vision: next.vision,
+        rates: next.rates,
+        context: Math.max(3000, Math.min(next.context, 42000)),
+        limit: Math.max(0, next.limit),
+      })
+      if (!alive.current) return
+      patch({ token: pass, sessionRelay: pass ? next.relay : '', catalog: result, modal: '' })
+      toast('模型设置已保存')
+    } catch (e) {
+      L([])
+      if (pass === token && v.relay === sessionRelay && alive.current)
+        patch({ token: '', sessionRelay: '', catalog: [] })
+      R('连接失败 · ' + (e as Error).message)
+    } finally {
+      C(false)
+    }
+  }
   return (
     <Modal title="模型连接">
-      <p>
-        本机功能无需密钥。在线对话通过你信任的专用转发服务处理，发送前会确认内容。仅在这里填转发口令，请勿输入模型厂商密钥。
-      </p>
-      <Field
-        label="转发服务地址"
-        value={v.relay}
-        hint="http://127.0.0.1:8787"
-        set={(relay) => {
-          T('')
-          change({ relay: relay.trim() })
-        }}
-      />
-      <Field label="转发口令（仅本次会话）" type="password" value={tok} set={T} />
-      <div className="grid">
+      <p>本机功能无需密钥。请使用自己信任的转发服务，只填转发口令，切勿把百炼等厂商密钥填进网页。</p>
+      <fieldset className="connection stack" disabled={check}>
         <Field
-          label="默认模型"
-          value={name}
-          options={providers}
-          set={(s) => change({ provider: s as Provider })}
+          label="转发服务地址"
+          value={v.relay}
+          hint="http://127.0.0.1:8787"
+          set={(relay) => {
+            reset('')
+            change({ relay: relay.trim() })
+          }}
         />
-        <Field
-          label="模型名称"
-          value={v.models[name]}
-          set={(s) => change({ models: { ...v.models, [name]: s } })}
-        />
-      </div>
-      <Switch
-        label="此模型支持图像理解"
-        on={v.vision[name]}
-        set={(x) => change({ vision: { ...v.vision, [name]: x } })}
-      />
-      <div className="grid">
-        <Field
-          label="图片备用模型"
-          value={v.imageModel}
-          options={choices}
-          set={(s) => change({ imageModel: s as Provider })}
-        />
-        <Field
-          label="学习任务模型（空则跟随对话）"
-          value={v.studyModel}
-          options={['', ...providers]}
-          set={(s) => change({ studyModel: s as Provider })}
-        />
-      </div>
+        <Field label="转发口令（仅本次会话）" type="password" value={tok} set={reset} />
+        <div className="row wrap">
+          <button onClick={() => connect(false)}>测试连接</button>
+          <button className="primary" onClick={() => connect(true)}>
+            保存设置
+          </button>
+        </div>
+        {check && <small>正在核对转发服务…</small>}
+        {report && <small role="status">{report}</small>}
+        {!!list.length && <ModelList p={v} list={list} choose={(m) => change(selectModel(v, m))} />}
+      </fieldset>
+      {!list.length && <small>连接后可从列表选择模型。口令只在本次页面中有效。</small>}
+      {!trial && (
+        <details>
+          <summary>普通模式 · 模型与任务偏好</summary>
+          <div className="grid">
+            <Field
+              label="默认服务"
+              value={name}
+              options={providers}
+              set={(s) => change({ provider: s as Provider })}
+            />
+            <Field
+              label="模型名称"
+              value={v.models[name]}
+              set={(s) => change(selectModel(v, { provider: name, model: s, vision: false }))}
+            />
+          </div>
+          <Switch
+            label="此模型支持图像理解"
+            on={v.vision[name]}
+            set={(x) => change({ vision: { ...v.vision, [name]: x } })}
+          />
+          <div className="grid">
+            <Field
+              label="图片备用模型"
+              value={v.imageModel}
+              options={choices}
+              set={(s) => change({ imageModel: s as Provider })}
+            />
+            <Field
+              label="学习任务模型（空则跟随对话）"
+              value={v.studyModel}
+              options={['', ...providers]}
+              set={(s) => change({ studyModel: s as Provider })}
+            />
+          </div>
+        </details>
+      )}
       <details>
         <summary>上下文、费用与用量</summary>
         <div className="grid">
@@ -107,20 +194,24 @@ export function Models({ p }: { p: Pref }) {
             value={v.limit}
             set={(s) => change({ limit: +s })}
           />
-          {['输入', '输出'].map((a, k) => (
-            <Field
-              key={a}
-              label={a + '单价（元 / 百万 Token）'}
-              type="number"
-              step={0.01}
-              value={v.rates[name][k]}
-              set={(s) =>
-                change({
-                  rates: { ...v.rates, [name]: v.rates[name].map((x, j) => (j === k ? Math.max(0, +s) : x)) },
-                })
-              }
-            />
-          ))}
+          {!trial &&
+            ['输入', '输出'].map((a, k) => (
+              <Field
+                key={a}
+                label={a + '单价（元 / 百万 Token）'}
+                type="number"
+                step={0.01}
+                value={v.rates[name][k]}
+                set={(s) =>
+                  change({
+                    rates: {
+                      ...v.rates,
+                      [name]: v.rates[name].map((x, j) => (j === k ? Math.max(0, +s) : x)),
+                    },
+                  })
+                }
+              />
+            ))}
         </div>
         <p>
           本机请求 {stats.length} 次 · {stats.reduce((n, u) => n + u.input + u.output, 0)} Token ·
@@ -131,57 +222,6 @@ export function Models({ p }: { p: Pref }) {
           次按字符估算。未填单价的记录不计费估算，实际账单以厂商为准。
         </small>
       </details>
-      {report && <p>{report}</p>}
-      <div className="row wrap">
-        <button
-          disabled={check}
-          onClick={async () => {
-            if (/^sk-/.test(tok)) return toast('请使用转发口令，不能发送厂商密钥')
-            C(true)
-            try {
-              const list = await probe(v, tok)
-              const found = list.find((m) => m.provider === name && m.model === v.models[name])
-              if (found) V({ ...v, vision: { ...v.vision, [name]: found.vision } })
-              R(
-                '转发服务已连接。' +
-                  (found ? '当前模型已配置。' : '当前模型未启用。') +
-                  '服务端可用列表 ' +
-                  (list.map((m) => m.model + (m.vision ? '（图像）' : '')).join('、') || '为空') +
-                  '。未调用付费推理。',
-              )
-            } catch (e) {
-              R('连接失败 · ' + (e as Error).message)
-            } finally {
-              C(false)
-            }
-          }}
-        >
-          测试连接
-        </button>
-        <button
-          className="primary"
-          onClick={async () => {
-            if (/^sk-/.test(tok)) return toast('请仅填写转发口令')
-            if (v.relay !== p.relay && t && t === tok && tok)
-              return toast('更换地址后请先清空旧口令再重新填写')
-            await setPref({
-              provider: v.provider,
-              models: v.models,
-              relay: v.relay,
-              imageModel: v.imageModel,
-              studyModel: v.studyModel,
-              vision: v.vision,
-              rates: v.rates,
-              context: Math.max(3000, Math.min(v.context, 42000)),
-              limit: Math.max(0, v.limit),
-            })
-            patch({ token: tok.trim(), modal: '' })
-            toast('模型设置已保存')
-          }}
-        >
-          保存设置
-        </button>
-      </div>
       <a href={repository + '#ai'} target="_blank" rel="noreferrer">
         AI 部署与配置指南 ↗
       </a>
@@ -363,7 +403,7 @@ export function Me() {
                     '',
                     p.color,
                     '',
-                    'v0.1.0',
+                    'v0.2.0',
                   ][k]
                 }
               </small>
@@ -438,7 +478,7 @@ export function Me() {
           </small>
           <button
             onClick={() => {
-              patch({ token: '' })
+              patch({ token: '', sessionRelay: '', catalog: [] })
               setPref({ memory: false, analysis: false, autoFile: false, auto: false, autoMemory: false })
               toast('已撤销并忘记口令')
             }}
@@ -512,7 +552,7 @@ export function Me() {
             在菜单选择安装应用。首次加载后等离线资源准备好。
           </p>
           <p>打印选择 A4、缩放 100%，取消浏览器页眉页脚。下载的 PDF 使用图片保留中文与公式。</p>
-          <p>0.1.0 · 首版提供本地资料、对话、学习、打印和密码备份。</p>
+          <p>0.2.0 · 支持百炼试用配置和多模型切换，实际额度以百炼为准。</p>
           <button
             onClick={() => {
               patch({ modal: '' })
