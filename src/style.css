@@ -831,6 +831,14 @@ footer svg.lucide {
   padding: 12px 18px;
   white-space: pre-wrap;
 }
+.msg.user .reattach {
+  color: var(--main);
+  background: transparent;
+  padding: 6px;
+}
+.msg.user .reattach:hover {
+  background: var(--hi);
+}
 .bubble img {
   display: block;
   max-height: 260px;
@@ -870,7 +878,7 @@ footer svg.lucide {
 .chips img {
   height: 46px;
   max-width: 80px;
-  object-fit: cover;
+  object-fit: contain;
 }
 .chips button {
   padding: 5px 9px;

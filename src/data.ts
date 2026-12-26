@@ -371,6 +371,7 @@ type UI = {
   draft: string
   context: string[]
   images: string[]
+  preparingPhoto?: symbol
   tab: string
   libraryTab: string
   progress: string
@@ -421,7 +422,16 @@ export function openDoc(i: Item, ref?: Ref) {
 }
 export function newChat(temp = false, t = makeThread()) {
   if (ui.getState().busy) return toast('请先停止当前回答')
-  patch({ thread: t, modal: '', temp, draft: '', images: [], context: [], request: undefined })
+  patch({
+    thread: t,
+    modal: '',
+    temp,
+    draft: '',
+    images: [],
+    preparingPhoto: undefined,
+    context: [],
+    request: undefined,
+  })
   go('chat')
 }
 export function ask(draft: string, items: Item[] = [], request?: UI['request'], images: string[] = []) {

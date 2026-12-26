@@ -11,8 +11,9 @@ import { PDFDocument } from 'pdf-lib'
 const output = process.env.ZHIYU_TEST_DIR || 'test-results'
 mkdirSync(output, { recursive: true })
 const file = (s) => join(output, s)
-const server = await preview({ preview: { host: '127.0.0.1', port: 4173, strictPort: true } })
-const origin = 'http://127.0.0.1:4173'
+const port = Number(process.env.ZHIYU_TEST_PORT || 4173)
+const server = await preview({ preview: { host: '127.0.0.1', port, strictPort: true } })
+const origin = 'http://127.0.0.1:' + port
 const site = process.env.ZHIYU_SITE || origin + '/zhiyu/'
 const key = randomUUID()
 let last
@@ -22,6 +23,8 @@ const relay = createRelay(
     ZHIYU_TOKEN: key,
     DEEPSEEK_KEY: randomUUID(),
     QWEN_KEY: randomUUID(),
+    QWEN_MODELS: 'qwen3-vl-plus,qwen4-max',
+    VISION_MODELS: 'qwen3-vl-plus,qwen4-max',
     ALLOWED_ORIGINS: origin,
     REQUESTS_PER_MINUTE: '20',
   },
@@ -42,6 +45,95 @@ const relay = createRelay(
 )
 await new Promise((r) => relay.listen(0, '127.0.0.1', r))
 const relayURL = 'http://127.0.0.1:' + relay.address().port
+async function checkPhotos(b) {
+  const oldPage = p
+  capture(await b.newPage({ viewport: { width: 920, height: 780 } }))
+  const confirms = []
+  p.on('dialog', (d) => confirms.push(d.message()))
+  try {
+    await p.goto(site)
+    await btn('配置 AI 连接')
+    await field('转发服务地址').fill(relayURL)
+    await field('转发口令（仅本次会话）').fill(key)
+    await btn('测试连接')
+    await p.locator('.catalog-results button').filter({ hasText: 'qwen3-vl-plus' }).click()
+    await btn('保存设置')
+    await p.locator('.model').getByText('qwen3-vl-plus').waitFor()
+    const question = p.locator('#prompt')
+    await question.fill('题目里的数是多少？')
+    const picture = await p.evaluate(() => {
+      const c = document.createElement('canvas')
+      c.width = 230
+      c.height = 90
+      const ctx = c.getContext('2d')
+      ctx.fillStyle = 'white'
+      ctx.fillRect(0, 0, 230, 90)
+      ctx.fillStyle = 'black'
+      ctx.font = '28px sans-serif'
+      ctx.fillText('8 + 13 = ?', 20, 50)
+      const decode = HTMLImageElement.prototype.decode
+      HTMLImageElement.prototype.decode = async function () {
+        HTMLImageElement.prototype.decode = decode
+        await new Promise((r) => (window.readyToDecode = r))
+        return decode.call(this)
+      }
+      return c.toDataURL()
+    })
+    await p.locator('.chat input[capture]').setInputFiles({
+      name: 'photo.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(picture.split(',')[1], 'base64'),
+    })
+    await p.waitForFunction(() => typeof window.readyToDecode === 'function')
+    const before = last
+    await question.press('Enter')
+    await p.waitForFunction(
+      () =>
+        document.querySelector('button[aria-label="发送"]:disabled') || document.querySelector('.msg.user'),
+    )
+    assert.deepEqual(confirms, [], 'unfinished upload must not offer to send just text')
+    assert.equal(last, before)
+    await p.evaluate(() => window.readyToDecode())
+    await p.locator('.chips img').waitFor()
+    await btn('发送')
+    await see('接口回归')
+    const image = last.messages.at(-1).content[1].image_url.url
+    assert.match(image, /^data:image\/jpeg;base64,/)
+    assert.match(confirms[0], /1 张照片/)
+    await p.locator('.model').click()
+    await p.locator('.catalog-results button').filter({ hasText: 'qwen4-max' }).click()
+    await p.locator('.model').getByText('qwen4-max').waitFor()
+    await question.fill('这句只发文字')
+    await btn('发送')
+    await p.locator('.assistant').nth(1).waitFor()
+    assert.equal(last.model, 'qwen4-max')
+    assert(!JSON.stringify(last).includes(image))
+    assert(last.messages.every((m) => typeof m.content === 'string'))
+    assert(last.messages.some((m) => m.content.includes('题目里的数是多少')))
+    await question.fill('再核对图片')
+    await btn('重新附图')
+    await p.locator('.chips img').waitFor()
+    assert.equal(confirms.length, 2)
+    await p.locator('.chatscroll').evaluate((el) => (el.scrollTop = 0))
+    await shot('photo-followup')
+    await btn('发送')
+    await p.locator('.assistant').nth(2).waitFor()
+    assert.match(confirms[2], /1 张照片/)
+    assert.equal(last.messages.at(-1).content[1].image_url.url, image)
+    assert.equal(
+      last.messages
+        .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
+        .filter((part) => part.type === 'image_url').length,
+      1,
+    )
+    pass(
+      'image decode prevents incomplete send, switching models keeps text only until explicit reattachment',
+    )
+  } finally {
+    await p.close()
+    p = oldPage
+  }
+}
 async function checkTrials(b) {
   const hits = []
   const app = createRelay(
@@ -203,6 +295,7 @@ try {
     if (process.env.PRINT_ONLY) {
       await printTest()
     } else {
+      await checkPhotos(b)
       await p.locator('#prompt').fill('离线草稿')
       await btn('发送')
       await see('模型连接')

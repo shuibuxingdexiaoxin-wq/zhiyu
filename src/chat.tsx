@@ -279,9 +279,20 @@ export function Chat() {
       toast('临时对话请粘贴文字或上传照片，文件不会入库')
       return
     }
-    if (images.length + pics.length > 6) return toast('最多提交 6 张照片')
-    const next = await Promise.all(pics.map((f) => photo(f)))
-    patch({ images: [...images, ...next] })
+    if (pics.length) {
+      if (ui.getState().preparingPhoto) return toast('上一批照片正在处理，请稍后再添加')
+      if (images.length + pics.length > 6) return toast('最多提交 6 张照片')
+      const job = Symbol()
+      patch({ preparingPhoto: job })
+      try {
+        const next = await Promise.all(pics.map((f) => photo(f)))
+        const state = ui.getState()
+        if (state.preparingPhoto !== job) return
+        patch({ images: [...state.images, ...next] })
+      } finally {
+        if (ui.getState().preparingPhoto === job) patch({ preparingPhoto: undefined })
+      }
+    }
     if (docs.length)
       await ingest(docs, '', '', (list) =>
         patch({ context: [...new Set([...context, ...list.map((i) => i.id)])] }),
@@ -290,6 +301,7 @@ export function Chat() {
   }
   async function send(retry?: number) {
     if (busy) return
+    if (ui.getState().preparingPhoto) return
     const idx = retry ?? editing
     const prev = idx === undefined ? msgs : msgs.slice(0, idx)
     const old = idx === undefined ? null : msgs[idx]
@@ -336,6 +348,14 @@ export function Chat() {
       return
     }
     const c = await contextFor(q, p, ids, temp, web)
+    const current = ui.getState()
+    if (
+      current.busy ||
+      current.thread.id !== thread.id ||
+      current.preparingPhoto ||
+      (retry === undefined && current.images !== images)
+    )
+      return
     if (c.docs.length && !c.content && !pics.length) return toast('资料还没有可读文字，请先 OCR 或添加图片')
     if (web && !c.refs.length && !c.records.length)
       return toast('没有检索到本地依据，请换个关键词或关闭资料检索')
@@ -603,10 +623,15 @@ export function Chat() {
   }
   const compose = (
     <div className={'compose ' + (fresh ? '' : 'dock')}>
+      {s.preparingPhoto && <small role="status">正在处理照片，缩略图出现后即可发送…</small>}
       {(images.length + context.length > 0 || s.request) && (
         <div className="row wrap chips">
           {images.map((src, k) => (
-            <button key={k} onClick={() => patch({ images: images.filter((_, n) => k !== n) })}>
+            <button
+              key={k}
+              aria-label={'移除第' + (k + 1) + '张照片'}
+              onClick={() => patch({ images: images.filter((_, n) => k !== n) })}
+            >
               <img src={src} />
               <X />
             </button>
@@ -650,10 +675,10 @@ export function Chat() {
         }}
       />
       <div className="row toolbar">
-        <Icon label="添加文件或图片" onClick={() => file.current?.click()}>
+        <Icon label="添加文件或图片" disabled={!!s.preparingPhoto} onClick={() => file.current?.click()}>
           <Plus />
         </Icon>
-        <Icon label="拍照" onClick={() => camera.current?.click()}>
+        <Icon label="拍照" disabled={!!s.preparingPhoto} onClick={() => camera.current?.click()}>
           <Camera />
         </Icon>
         <button
@@ -677,6 +702,7 @@ export function Chat() {
         <Icon
           label={busy ? '停止生成' : '发送'}
           className="primary send"
+          disabled={!busy && !!s.preparingPhoto}
           onClick={() => (busy ? controller.current?.abort() : send().catch(fail))}
         >
           {busy ? <Square fill="currentColor" /> : <ArrowUp />}
@@ -771,20 +797,38 @@ export function Chat() {
                   <>
                     <div className="bubble">
                       {m.images?.map((src, j) => (
-                        <img key={j} src={src} />
+                        <img key={j} src={src} alt={'已发送的第' + (j + 1) + '张照片'} />
                       ))}
                       {m.content}
                     </div>
-                    <Icon
-                      label="编辑问题"
-                      onClick={() => {
-                        E(n)
-                        patch({ draft: m.content, images: m.images || [] })
-                        focus()
-                      }}
-                    >
-                      <PenLine />
-                    </Icon>
+                    <div className="row small">
+                      {!!m.images?.length && (
+                        <button
+                          className="reattach"
+                          disabled={!!s.preparingPhoto || busy}
+                          onClick={() => {
+                            const next = [...new Set([...images, ...(m.images || [])])]
+                            if (next.length > 6) return toast('最多提交 6 张照片，请先移除部分照片')
+                            patch({ images: next })
+                            focus()
+                          }}
+                        >
+                          <Camera />
+                          重新附图
+                        </button>
+                      )}
+                      <Icon
+                        disabled={!!s.preparingPhoto}
+                        label="编辑问题"
+                        onClick={() => {
+                          E(n)
+                          patch({ draft: m.content, images: m.images || [] })
+                          focus()
+                        }}
+                      >
+                        <PenLine />
+                      </Icon>
+                    </div>
                   </>
                 ) : (
                   <>
@@ -855,7 +899,7 @@ export function Chat() {
             <button
               onClick={() => {
                 E(undefined)
-                patch({ draft: '', images: [] })
+                patch({ draft: '', images: [], preparingPhoto: undefined })
               }}
             >
               取消编辑
