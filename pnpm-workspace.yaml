@@ -1,0 +1,9 @@
+overrides:
+  katex: ^0.19.0
+allowBuilds:
+  sharp: false
+  tesseract.js: false
+  esbuild: false
+  core-js: false
+  unrs-resolver: false
+  '@ungap/structured-clone': false
