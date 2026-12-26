@@ -11,6 +11,7 @@ import {
   ask,
   describe,
   download,
+  dataURL,
   uid,
   printItem,
   type Item,
@@ -94,6 +95,32 @@ function Piece({ b }: { b: Block }) {
 }
 type Column = { parts: Block[]; answer: boolean }
 type Sheet = { cols: Column[]; answer: boolean }
+// The canvas renderer clones into a temporary document. A fresh frame may have
+// no offline controller. Copy the app's own CSS and math fonts into that frame.
+async function printableCSS() {
+  let styles = ''
+  for (const sheet of document.styleSheets) {
+    if (sheet.href && new URL(sheet.href).origin !== location.origin) continue
+    try {
+      styles += [...sheet.cssRules].map((rule) => rule.cssText).join('\n') + '\n'
+    } catch {
+      continue
+    }
+  }
+  const fonts = new Set([...styles.matchAll(/url\(["']?([^"')]+\.woff2)["']?\)/g)].map((m) => m[1]))
+  await Promise.all(
+    [...fonts].map(async (src) => {
+      const url = new URL(src, location.href)
+      if (url.origin !== location.origin) return
+      const res = await fetch(url)
+      if (res.ok) {
+        const data = await dataURL(await res.blob())
+        styles = styles.replaceAll(src, data)
+      }
+    }),
+  )
+  return styles
+}
 const px = 96 / 25.4
 function Paper({ draft, settings, records }: { draft: Item; settings: Layout; records: Item[] }) {
   const probe = useRef<HTMLDivElement>(null),
@@ -203,6 +230,7 @@ function Paper({ draft, settings, records }: { draft: Item; settings: Layout; re
           import('pdf-lib'),
         ])
         const doc = await PDFDocument.create()
+        const css = await printableCSS()
         for (const el of pages) {
           const canvas = await html2canvas(el, {
             scale: 2,
@@ -211,7 +239,11 @@ function Paper({ draft, settings, records }: { draft: Item; settings: Layout; re
             width: Math.ceil(w),
             height: Math.ceil(h),
             windowWidth: Math.max(1300, innerWidth),
-            onclone: (d) => {
+            ignoreElements: (node) => node.tagName === 'LINK' && node.getAttribute('rel') === 'stylesheet',
+            onclone: async (d) => {
+              const tag = d.createElement('style')
+              tag.textContent = css
+              d.head.appendChild(tag)
               d.querySelectorAll<HTMLElement>('.paper').forEach((node) => {
                 node.style.transform = 'none'
                 node.style.position = 'relative'
@@ -221,6 +253,9 @@ function Paper({ draft, settings, records }: { draft: Item; settings: Layout; re
                 e.style.height = h + 'px'
               })
               d.querySelectorAll('style[data-preview]').forEach((e) => e.remove())
+              const head = d.querySelector<HTMLElement>('.paperhead')
+              if (!head || head.offsetHeight !== 78) throw Error('打印样式未就绪，请重新载入后再试。')
+              await d.fonts.ready
             },
           })
           const bitmap = await doc.embedJpg(canvas.toDataURL('image/jpeg', 0.95))
