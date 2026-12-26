@@ -1,5 +1,5 @@
 import http from 'node:http'
-import { blocked, trialModels } from './trials.mjs'
+import { authError, blocked, trialModels } from './trials.mjs'
 import { timingSafeEqual } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 const split = (s) =>
@@ -35,7 +35,10 @@ export function createRelay(env = process.env, upstream = fetch) {
   }
   const mode = env.ZHIYU_MODE ?? 'trial'
   if (!['trial', 'standard'].includes(mode)) throw Error('未知的 ZHIYU_MODE')
-  if (mode === 'standard' && (env.QWEN_TRIAL_CONFIRMED || env.QWEN_TRIAL_MODELS || env.QWEN_TRIAL_UNTIL))
+  if (
+    mode === 'standard' &&
+    (env.QWEN_TRIAL_BASE || env.QWEN_TRIAL_CONFIRMED || env.QWEN_TRIAL_MODELS || env.QWEN_TRIAL_UNTIL)
+  )
     throw Error('普通模式不接受试用配置，请检查 ZHIYU_MODE')
   const models =
     mode === 'trial'
@@ -170,6 +173,13 @@ export function createRelay(env = process.env, upstream = fetch) {
         }),
         signal: abort.signal,
       })
+      if (r.status === 401) {
+        await r.body?.cancel().catch(() => {})
+        return reply(502, {
+          code: 'UPSTREAM_AUTH',
+          error: def.until ? authError : '模型服务鉴权失败（401），请核对服务端密钥和接口地址。',
+        })
+      }
       if (def.until && r.status === 403) {
         def.reason = '百炼拒绝了访问'
         const body = await r.text().catch(() => '')

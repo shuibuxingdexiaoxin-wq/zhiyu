@@ -56,10 +56,9 @@ async function checkTrials(b) {
     async (url, options) => {
       const { model } = JSON.parse(options.body)
       hits.push(model)
+      if (model === trialChoices[0]) return new Response('private-error-text', { status: 401 })
       if (model === trialChoices[3]) return new Response('AllocationQuota.FreeTierOnly', { status: 403 })
-      return new Response(
-        'data: {"choices":[{"delta":{"content":"图文测试"}}]}\n\ndata: [DONE]\n\n',
-      )
+      return new Response('data: {"choices":[{"delta":{"content":"图文测试"}}]}\n\ndata: [DONE]\n\n')
     },
   )
   await new Promise((r) => app.listen(0, '127.0.0.1', r))
@@ -80,6 +79,18 @@ async function checkTrials(b) {
     await see('百炼试用 · 5 个可选')
     await btn('保存设置')
     await p.locator('.model').getByText('qwen3-vl-plus').waitFor()
+    assert.deepEqual(hits, [])
+    await p.locator('#prompt').fill('保留鉴权失败时的草稿')
+    await btn('发送')
+    await p
+      .getByText(/百炼鉴权失败.*401/)
+      .first()
+      .waitFor()
+    assert.deepEqual(hits, ['qwen3-vl-plus'])
+    assert.equal(await p.locator('#prompt').inputValue(), '保留鉴权失败时的草稿')
+    assert.equal(await p.getByText(/private-error-text/).count(), 0)
+    hits.length = 0
+    pass('upstream rejection keeps local login and draft without model retries')
     await p.locator('.model').click()
     await shot('chooser')
     assert.equal(await p.locator('.catalog-results button').count(), 5)
@@ -209,7 +220,7 @@ try {
         .getByRole('button', { name: /通义千问/ })
         .first()
         .click()
-      await p.locator('dialog').waitFor({state:'hidden'})
+      await p.locator('dialog').waitFor({ state: 'hidden' })
       await p.locator('.model').getByText('qwen3-vl-plus').waitFor()
       await p.locator('#prompt').fill('继续')
       await btn('发送')

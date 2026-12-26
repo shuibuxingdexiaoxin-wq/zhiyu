@@ -4,9 +4,34 @@ import { Writable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { once } from 'node:events'
 import { createRelay } from '../server/relay.mjs'
-import { trialChoices, cutoff } from '../server/trials.mjs'
+import { trialChoices, cutoff, workspaceBase, authError } from '../server/trials.mjs'
 
-export async function configureTrial(ask) {
+async function checkAccess(base, model, secret, request) {
+  const url = new URL('/api/v1/models', base)
+  url.searchParams.set('model', model)
+  let r
+  try {
+    r = await request(url.href, {
+      method: 'GET',
+      redirect: 'error',
+      headers: { Authorization: 'Bearer ' + secret },
+      signal: AbortSignal.timeout(12000),
+    })
+  } catch {
+    throw Error('无法连接百炼，检查网络与北京业务空间地址。未发送对话。')
+  }
+  if (!r.ok) {
+    await r.body?.cancel().catch(() => {})
+    if (r.status === 401) throw Error(authError)
+    if (r.status === 403)
+      throw Error('百炼拒绝查询模型目录（403）。请核对业务空间与访问权限，无需扩大模型范围。')
+    throw Error('百炼模型目录查询失败（' + r.status + '）。未发送对话。')
+  }
+  const body = await r.json().catch(() => null)
+  if (!Array.isArray(body?.output?.models)) throw Error('百炼模型目录响应格式异常，未验证密钥。')
+}
+
+export async function configureTrial(ask, { base = '', request = fetch } = {}) {
   const choice = (await ask('输入已核对的模型编号，多选用空格隔开，全选输入 ALL  ')).trim()
   const indices = choice.split(/[\s,，、]+/)
   const models =
@@ -27,11 +52,20 @@ export async function configureTrial(ask) {
       ' 零点起停用。\n确认每个模型都有免费余额、已开启用完即停且密钥已授权，请输入 YES  ',
   )
   if (yes.trim().toUpperCase() !== 'YES') throw Error('未确认，已取消启动')
+  const target = base ? workspaceBase(base) : ''
   const secret = (await ask('粘贴百炼 API Key，然后按回车。输入时不会显示字符。', true)).trim()
-  if (!/^sk-[\x21-\x7e]{12,}$/.test(secret)) throw Error('密钥格式不符，请检查是否完整复制')
+  if (secret.startsWith('sk-sp-')) throw Error('请使用百炼按量付费的通用密钥，套餐密钥不适用于此试用。')
+  if (
+    !/^sk-[\x21-\x7e]{12,}$/.test(secret) ||
+    /\*|\.\.\./.test(secret) ||
+    secret.slice(secret.length / 2) === secret.slice(0, secret.length / 2)
+  )
+    throw Error('密钥格式不符，请复制创建时保存的完整密钥，避免粘贴脱敏值或重复粘贴。')
+  if (target) await checkAccess(target, models[0], secret, request)
   return {
     ZHIYU_MODE: 'trial',
     QWEN_KEY: secret,
+    QWEN_TRIAL_BASE: target,
     QWEN_TRIAL_MODELS: models.join(','),
     QWEN_TRIAL_UNTIL: until,
     QWEN_TRIAL_CONFIRMED: 'yes',
@@ -57,16 +91,26 @@ async function launch() {
   rl.on('SIGINT', () => process.exit(1))
   let config
   try {
-    config = await configureTrial(async (label, secret = false) => {
+    const ask = async (label, secret = false) => {
       if (!secret) return rl.question(label)
       process.stdout.write(label + '\n')
       hidden = true
       try {
         return await rl.question('')
       } finally {
+        hidden = false
         process.stdout.write('\n')
       }
-    })
+    }
+    const base = (
+      await ask(
+        '先粘贴百炼北京「按量付费」左侧的 OpenAI 兼容 Base URL（隐藏输入）。将用密钥只查询模型目录。直接回车可跳过检查，使用北京通用地址。',
+        true,
+      )
+    ).trim()
+    if (base) workspaceBase(base)
+    config = await configureTrial(ask, { base })
+    if (base) console.log('百炼模型目录验证通过。尚未验证对话权限和免费额度。')
   } finally {
     rl.close()
   }

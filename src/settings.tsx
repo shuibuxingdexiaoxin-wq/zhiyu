@@ -96,7 +96,11 @@ export function Models({ p }: { p: Pref }) {
           R('转发服务已连接。当前模型不可用，请手动选择其他模型或检查额度与权限。')
           return
         }
-        R('转发服务已连接。可选 ' + result.filter((m) => !m.blocked).length + ' 个模型。尚未请求模型回答。')
+        R(
+          '转发服务已连接。本机列出 ' +
+            result.filter((m) => !m.blocked).length +
+            ' 个可选模型。对话权限需发送问题验证。',
+        )
       }
       if (!save) return
       await setPref({
@@ -403,7 +407,7 @@ export function Me() {
                     '',
                     p.color,
                     '',
-                    'v0.2.0',
+                    'v0.2.1',
                   ][k]
                 }
               </small>
@@ -552,7 +556,7 @@ export function Me() {
             在菜单选择安装应用。首次加载后等离线资源准备好。
           </p>
           <p>打印选择 A4、缩放 100%，取消浏览器页眉页脚。下载的 PDF 使用图片保留中文与公式。</p>
-          <p>0.2.0 · 支持百炼试用配置和多模型切换，实际额度以百炼为准。</p>
+          <p>0.2.1 · 支持百炼试用配置和多模型切换，实际额度以百炼为准。</p>
           <button
             onClick={() => {
               patch({ modal: '' })
