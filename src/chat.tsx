@@ -312,6 +312,7 @@ export function Chat() {
     if (q.length > p.context - 1100) return toast('问题超出上下文预算，请缩短问题或提高字数上限')
     if (idx === undefined && !s.request && localAction(q, items, msgs)) return
     if (!s.online) return toast('当前离线，草稿仍在。联网后可继续发送。')
+    if (s.connecting) return toast('正在自动连接，草稿已保留')
     if (!p.relay || !s.token || s.sessionRelay !== p.relay) {
       patch({ modal: 'models' })
       return
@@ -911,8 +912,12 @@ export function Chat() {
       <footer>
         <LockKeyhole /> {temp ? '临时对话 · 仅明确保存的内容会留下' : '数据保存在本机'}
         <span>·</span>
-        {!s.token || !p.relay || s.sessionRelay !== p.relay ? (
+        {s.connecting ? (
+          '正在自动连接…'
+        ) : !s.token || !p.relay || s.sessionRelay !== p.relay ? (
           <button onClick={() => patch({ modal: 'models' })}>配置 AI 连接</button>
+        ) : s.pairedRelay ? (
+          <button onClick={() => patch({ modal: 'models' })}>已自动连接</button>
         ) : (
           'AI 回答请核实'
         )}

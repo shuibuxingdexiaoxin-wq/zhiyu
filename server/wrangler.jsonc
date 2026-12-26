@@ -1,0 +1,11 @@
+{
+  "name": "zhiyu-study",
+  "main": "cloud.mjs",
+  "compatibility_date": "2026-01-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "ACCESS", "class_name": "Access" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Access"] }],
+}

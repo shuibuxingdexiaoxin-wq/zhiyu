@@ -15,3 +15,7 @@ playwright-report/
 *.tsbuildinfo.*
 .vite/
 .vscode/
+
+.wrangler/
+.dev.vars*
+!.dev.vars.example

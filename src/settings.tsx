@@ -37,23 +37,29 @@ import { Field, Title, Modal, Switch, Entry, Add } from './ui'
 import { shortcuts } from './chat'
 import { photo } from './files'
 import { ModelList, selectModel } from './models'
-import { probe } from './ai'
+import { probe, pair, keepDevice, forgetDevice, resume, endpoint } from './device'
 import { inspect, backup } from './backup'
 export function Models({ p }: { p: Pref }) {
-  const { token, sessionRelay, catalog } = ui()
+  const { token, sessionRelay, catalog, pairedRelay, connecting, suggestedRelay } = ui()
   const linked = p.relay === sessionRelay && !!token
   const [v, V] = useState<Pref>({
       ...p,
       relay:
-        p.relay || (['localhost', '127.0.0.1'].includes(location.hostname) ? 'http://127.0.0.1:8787' : ''),
+        suggestedRelay ||
+        p.relay ||
+        (['localhost', '127.0.0.1'].includes(location.hostname) ? 'http://127.0.0.1:8787' : ''),
     }),
-    [tok, T] = useState(linked ? token : ''),
+    [tok, T] = useState(linked && !pairedRelay && !suggestedRelay ? token : ''),
+    [remember, M] = useState(true),
     [list, L] = useState<ModelInfo[]>(linked ? catalog : []),
     [report, R] = useState(''),
     [check, C] = useState(false)
+  const cloud = v.relay.startsWith('https://')
+  const paired = !!pairedRelay && pairedRelay === v.relay.replace(/\/$/, '')
   const alive = useRef(false)
   useEffect(() => {
     alive.current = true
+    if (suggestedRelay) patch({ suggestedRelay: undefined })
     return () => {
       alive.current = false
     }
@@ -74,7 +80,14 @@ export function Models({ p }: { p: Pref }) {
         list.some((m) => !m.blocked && m.provider === x && m.model === v.models[x] && m.vision)),
   )
   async function connect(save: boolean) {
-    const pass = tok.trim()
+    const usingDevice = paired && linked && !tok.trim() && v.relay === sessionRelay
+    const pass = usingDevice ? token : tok.trim()
+    if (paired && !pass) {
+      await resume()
+      if (ui.getState().token) patch({ modal: '' })
+      return
+    }
+    if (cloud && !pass) return toast('请填写云端配对口令')
     if (/^sk-/i.test(pass)) return toast('请仅填写转发口令，不能发送厂商密钥')
     if (v.relay !== sessionRelay && token && pass === token) return toast('更换地址请使用新口令')
     C(true)
@@ -103,6 +116,13 @@ export function Models({ p }: { p: Pref }) {
         )
       }
       if (!save) return
+      if (cloud) next = { ...next, relay: endpoint(next) }
+      const created =
+        cloud && remember && !usingDevice && result.length && result.every((m) => m.pairing === true)
+          ? await pair(next, pass)
+          : undefined
+      if (!alive.current) return
+      if (!usingDevice) await keepDevice(created?.value)
       await setPref({
         provider: next.provider,
         models: next.models,
@@ -115,7 +135,12 @@ export function Models({ p }: { p: Pref }) {
         limit: Math.max(0, next.limit),
       })
       if (!alive.current) return
-      patch({ token: pass, sessionRelay: pass ? next.relay : '', catalog: result, modal: '' })
+      patch({
+        token: created?.token || pass,
+        sessionRelay: pass ? next.relay : '',
+        catalog: result,
+        modal: '',
+      })
       toast('模型设置已保存')
     } catch (e) {
       L([])
@@ -129,7 +154,7 @@ export function Models({ p }: { p: Pref }) {
   return (
     <Modal title="模型连接">
       <p>本机功能无需密钥。请使用自己信任的转发服务，只填转发口令，切勿把百炼等厂商密钥填进网页。</p>
-      <fieldset className="connection stack" disabled={check}>
+      <fieldset className="connection stack" disabled={check || connecting}>
         <Field
           label="转发服务地址"
           value={v.relay}
@@ -139,7 +164,26 @@ export function Models({ p }: { p: Pref }) {
             change({ relay: relay.trim() })
           }}
         />
-        <Field label="转发口令（仅本次会话）" type="password" value={tok} set={reset} />
+        {paired && linked ? (
+          <small>此设备已配对，下次打开会自动连接。</small>
+        ) : (
+          <>
+            <Field
+              label={cloud ? '云端配对口令' : '转发口令（仅本次会话）'}
+              type="password"
+              value={tok}
+              set={reset}
+            />
+            {cloud && (
+              <>
+                <small>请核对上方地址属于你自己的服务。只填 ZHIYU_TOKEN，切勿填百炼密钥。</small>
+                <Switch label="在此私人设备上自动连接" on={remember} set={M} />
+                <small>开启后，支持配对的服务会在此浏览器保存加密的设备凭证。公共设备请关闭。</small>
+              </>
+            )}
+          </>
+        )}
+        {pairedRelay && <button onClick={() => void forgetDevice()}>断开并忘记此设备</button>}
         <div className="row wrap">
           <button onClick={() => connect(false)}>测试连接</button>
           <button className="primary" onClick={() => connect(true)}>
@@ -150,7 +194,7 @@ export function Models({ p }: { p: Pref }) {
         {report && <small role="status">{report}</small>}
         {!!list.length && <ModelList p={v} list={list} choose={(m) => change(selectModel(v, m))} />}
       </fieldset>
-      {!list.length && <small>连接后可从列表选择模型。口令只在本次页面中有效。</small>}
+      {!list.length && !cloud && <small>连接后可从列表选择模型。口令只在本次页面中有效。</small>}
       {!trial && (
         <details>
           <summary>普通模式 · 模型与任务偏好</summary>
@@ -407,7 +451,7 @@ export function Me() {
                     '',
                     p.color,
                     '',
-                    'v0.2.2',
+                    'v0.3.0',
                   ][k]
                 }
               </small>
@@ -482,7 +526,7 @@ export function Me() {
           </small>
           <button
             onClick={() => {
-              patch({ token: '', sessionRelay: '', catalog: [] })
+              void forgetDevice()
               setPref({ memory: false, analysis: false, autoFile: false, auto: false, autoMemory: false })
               toast('已撤销并忘记口令')
             }}
@@ -556,6 +600,7 @@ export function Me() {
             在菜单选择安装应用。首次加载后等离线资源准备好。
           </p>
           <p>打印选择 A4、缩放 100%，取消浏览器页眉页脚。下载的 PDF 使用图片保留中文与公式。</p>
+          <p>0.3.0 · 支持私人设备配对和云端自动连接。</p>
           <p>0.2.2 · 追问题图时，可在原消息下点「重新附图」，核对缩略图后发送。</p>
           <button
             onClick={() => {

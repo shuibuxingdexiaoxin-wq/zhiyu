@@ -1,3 +1,4 @@
+import { endpoint, forgetDevice } from './device'
 import {
   db,
   findRefs,
@@ -10,8 +11,6 @@ import {
   type Msg,
   type Pref,
   type Provider,
-  providers,
-  type ModelInfo,
   type Item,
 } from './data'
 export const tutor =
@@ -34,51 +33,6 @@ export const forms: Record<string, string> = {
   提分: '提取成绩，最后使用 JSON 数组，每条含 title、subject、score、total。缺失的分数不能猜测。',
   计划: tasks,
   记忆: '仅提取用户明确说过的非敏感偏好和学习进度，忽略敏感生活信息，以 JSON 数组列出 title 和 text。',
-}
-export function endpoint(p: Pref) {
-  let u: URL
-  try {
-    u = new URL(p.relay)
-  } catch {
-    throw Error('请在「我的 → 模型连接」填写转发服务地址')
-  }
-  if (
-    u.username ||
-    u.password ||
-    u.search ||
-    u.hash ||
-    !(
-      u.protocol === 'https:' ||
-      (u.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname))
-    )
-  )
-    throw Error('转发地址需要 HTTPS 或本机地址，不含口令和参数')
-  return u.href.replace(/\/$/, '')
-}
-export async function probe(p: Pref, token: string) {
-  if (!token || !p.relay) throw Error('请先填写转发地址和本次口令')
-  const r = await fetch(endpoint(p) + '/models', {
-    headers: { Authorization: 'Bearer ' + token },
-    redirect: 'error',
-    signal: AbortSignal.timeout(12000),
-  })
-  if (!r.ok) throw Error('连接失败，请核对转发口令与来源设置（' + r.status + '）')
-  const list = (await r.json()) as ModelInfo[]
-  if (
-    !Array.isArray(list) ||
-    !list.every(
-      (m) =>
-        m &&
-        providers.includes(m.provider) &&
-        typeof m.model === 'string' &&
-        m.model.trim() &&
-        typeof m.vision === 'boolean' &&
-        (!m.until || typeof m.until === 'string') &&
-        (!m.blocked || typeof m.blocked === 'string'),
-    )
-  )
-    throw Error('无效的转发服务响应')
-  return list
 }
 export async function contextFor(q: string, p: Pref, ids: string[], temp: boolean, withSearch: boolean) {
   const records = (await db.items.bulkGet(ids)).filter((i): i is Item => !!i && !i.trash)
@@ -237,7 +191,10 @@ export async function stream(
                 : m,
             ),
           }))
-        if (r.status === 401) ui.setState({ token: '', sessionRelay: '', catalog: [] })
+        if (r.status === 401) {
+          if (ui.getState().pairedRelay) await forgetDevice(false)
+          else ui.setState({ token: '', sessionRelay: '', catalog: [] })
+        }
       }
       throw Error(msg.error || '请求失败 ' + r.status)
     }

@@ -8,22 +8,7 @@ const split = (s) =>
     .map((x) => x.trim())
     .filter(Boolean)
 const local = (url) => ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-function validMessage(m) {
-  if (!m || !['user', 'assistant', 'system'].includes(m.role)) return false
-  if (typeof m.content === 'string') return m.content.length <= 48000
-  return (
-    m.role === 'user' &&
-    Array.isArray(m.content) &&
-    m.content.length <= 7 &&
-    m.content.every((o) =>
-      o?.type === 'text'
-        ? typeof o.text === 'string' && o.text.length <= 48000
-        : o?.type === 'image_url' &&
-          typeof o.image_url?.url === 'string' &&
-          /^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/.test(o.image_url.url),
-    )
-  )
-}
+import { cleanMessages } from './messages.mjs'
 export function createRelay(env = process.env, upstream = fetch) {
   const key = env.ZHIYU_TOKEN?.trim()
   if (!key || key.length < 24) throw Error('请在 .env 配置至少 24 位随机 ZHIYU_TOKEN')
@@ -116,29 +101,8 @@ export function createRelay(env = process.env, upstream = fetch) {
       const stop = () =>
         reply(403, { code: 'MODEL_STOPPED', error: blocked(def) + '，该模型已停用。请核对百炼额度和权限。' })
       if (blocked(def)) return stop()
-      if (
-        !Array.isArray(data.messages) ||
-        !data.messages.length ||
-        data.messages.length > 32 ||
-        !data.messages.every(validMessage)
-      )
-        return reply(400, { error: '消息格式或长度不符合要求' })
-      const pics = data.messages.flatMap((m) =>
-        Array.isArray(m.content) ? m.content.filter((o) => o.type === 'image_url') : [],
-      )
-      if ((pics.length && !def.vision) || pics.length > 6)
-        return reply(422, { error: '模型不支持图片或已超过六张' })
-      if (
-        data.messages.reduce(
-          (n, m) =>
-            n +
-            (typeof m.content === 'string'
-              ? m.content.length
-              : m.content.reduce((n, x) => n + (x.text?.length || 0), 0)),
-          0,
-        ) > 52000
-      )
-        return reply(413, { error: '上下文太长' })
+      const { messages, status, error } = cleanMessages(data, def)
+      if (error) return reply(status, { error })
       const now = Date.now()
       while (calls[0] < now - 86400000) calls.shift()
       if (
@@ -147,17 +111,6 @@ export function createRelay(env = process.env, upstream = fetch) {
       )
         return reply(429, { error: '达到调用上限，请稍后再试' })
       calls.push(now)
-      const messages = data.messages.map(({ role, content }) => ({
-        role,
-        content:
-          typeof content === 'string'
-            ? content
-            : content.map((o) =>
-                o.type === 'text'
-                  ? { type: 'text', text: o.text }
-                  : { type: 'image_url', image_url: { url: o.image_url.url } },
-              ),
-      }))
       timer = setTimeout(() => abort.abort(), 150000)
       const r = await upstream(def.url, {
         method: 'POST',

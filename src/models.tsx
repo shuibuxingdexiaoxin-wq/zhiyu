@@ -38,7 +38,7 @@ export function ModelList({
           <div>
             <b>百炼试用 · {list.filter((m) => !m.blocked).length} 个可选</b>
             <small>
-              本机设定 {trial.until}{' '}
+              {trial.pairing ? '云端' : '本机'}设定 {trial.until}{' '}
               零点停用（北京时间）。额度以百炼为准，请保持「用完即停」开启。不会自动换模型。
             </small>
           </div>

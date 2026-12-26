@@ -104,6 +104,7 @@ export interface Thread {
 export const providers = ['DeepSeek', '通义千问', '兼容接口'] as const
 export type Provider = (typeof providers)[number]
 export type ModelInfo = {
+  pairing?: boolean
   provider: Provider
   model: string
   vision: boolean
@@ -204,7 +205,9 @@ export const makeThread = (): Thread => ({ id: uid(), messages: [], title: '新�
 export async function preferences() {
   return {
     ...initial,
-    ...Object.fromEntries((await db.settings.toArray()).map((r) => [r.key, r.value])),
+    ...Object.fromEntries(
+      (await db.settings.toArray()).filter((r) => Object.hasOwn(initial, r.key)).map((r) => [r.key, r.value]),
+    ),
   } as Pref
 }
 export const setPref = (p: Partial<Pref>) =>
@@ -361,6 +364,9 @@ type UI = {
   online: boolean
   token: string
   sessionRelay: string
+  pairedRelay?: string
+  connecting?: boolean
+  suggestedRelay?: string
   catalog: ModelInfo[]
   modal: string
   edit?: Item

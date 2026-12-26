@@ -23,6 +23,7 @@ import { Editor } from './edit'
 import { Study } from './study'
 import { Printing } from './printing'
 import { Me, Models } from './settings'
+import { startDevice, resume } from './device'
 import { Icon, Modal } from './ui'
 import { cancelFile } from './files'
 import './style.css'
@@ -46,7 +47,14 @@ function App() {
       patch({ modal: '' })
       document.querySelector('main')?.scrollTo(0, 0)
     }
-    const status = () => patch({ online: navigator.onLine })
+    void startDevice().catch(fail)
+    const status = () => {
+      patch({ online: navigator.onLine })
+      if (navigator.onLine) void resume().catch(fail)
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && navigator.onLine) void resume().catch(fail)
+    })
     const theme = matchMedia('(prefers-color-scheme: dark)')
     const change = () => N(theme.matches)
     const resize = () => {

@@ -45,6 +45,70 @@ const relay = createRelay(
 )
 await new Promise((r) => relay.listen(0, '127.0.0.1', r))
 const relayURL = 'http://127.0.0.1:' + relay.address().port
+async function checkCloud(b) {
+  const old = p
+  capture(await b.newPage({ viewport: { width: 390, height: 830 } }))
+  const device = 'zyd_' + randomUUID() + randomUUID()
+  const cloud = 'https://zhiyu-test.example.workers.dev'
+  let created = 0,
+    reconnected = 0,
+    deleted = 0
+  // Test device storage with a synthetic service. No request reaches the Internet.
+  await p.exposeFunction('mockDeviceCall', (path, method, auth) => {
+    if (path === '/models' && ['Bearer ' + key, 'Bearer ' + device].includes(auth)) {
+      if (auth === 'Bearer ' + device) reconnected++
+      return [
+        200,
+        [{ provider: '通义千问', model: 'qwen3-vl-plus', vision: true, pairing: true, until: '2099-12-01' }],
+      ]
+    }
+    if (path === '/devices' && method === 'POST' && auth === 'Bearer ' + key) {
+      created++
+      return [200, { token: device }]
+    }
+    if (path === '/devices' && method === 'DELETE' && auth === 'Bearer ' + device) {
+      deleted++
+      return [204, null]
+    }
+    return [401, {}]
+  })
+  await p.addInitScript((cloud) => {
+    const original = window.fetch.bind(window)
+    window.fetch = async (url, options) => {
+      if (typeof url !== 'string' || !url.startsWith(cloud + '/')) return original(url, options)
+      const [status, data] = await window.mockDeviceCall(
+        url.slice(cloud.length),
+        options.method || 'GET',
+        options.headers.Authorization,
+      )
+      return new Response(data ? JSON.stringify(data) : null, {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+  }, cloud)
+  await p.goto(site + '#/connect?server=' + encodeURIComponent(cloud))
+  await see('模型连接')
+  assert.equal(await field('转发服务地址').inputValue(), cloud)
+  assert(!p.url().includes('server='))
+  await field('云端配对口令').fill(key)
+  await btn('保存设置')
+  await see('已自动连接')
+  assert.equal(created, 1)
+  await p.reload()
+  await see('已自动连接')
+  assert.equal(reconnected, 1)
+  await btn('已自动连接')
+  await btn('断开并忘记此设备')
+  await see('配置 AI 连接')
+  await p.reload()
+  await see('配置 AI 连接')
+  assert.equal(deleted, 1)
+  assert.equal(reconnected, 1)
+  await p.close()
+  p = old
+  pass('mobile pairing, reload using device only and remote revocation')
+}
 async function checkPhotos(b) {
   const oldPage = p
   capture(await b.newPage({ viewport: { width: 920, height: 780 } }))
@@ -295,6 +359,7 @@ try {
     if (process.env.PRINT_ONLY) {
       await printTest()
     } else {
+      await checkCloud(b)
       await checkPhotos(b)
       await p.locator('#prompt').fill('离线草稿')
       await btn('发送')
@@ -555,6 +620,7 @@ try {
     }
     const wb = await webkit.launch({ executablePath: process.env.WEBKIT_EXE || undefined })
     launches.push(wb)
+    if (!process.env.ZHIYU_SITE) await checkCloud(wb)
     capture(await wb.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }))
     await p.goto(site)
     await p.waitForSelector('#prompt')
